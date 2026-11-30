@@ -1,0 +1,14 @@
+{
+  "cpu": "arm",
+  "platform": "macOS-15.2-arm64-arm-64bit-Mach-O",
+  "logical_cpus": 10,
+  "torch": "2.15.0",
+  "device": "cpu",
+  "threads": 4,
+  "model_seed": 42,
+  "split_seed": 42,
+  "timing": "fit includes preprocessing and validation early stopping; inference includes preprocessing; full-test batch; one warm-up prediction per condition",
+  "completed_trials": 20,
+  "best_val_ap": 0.23870921070784146,
+  "test_used": false
+}

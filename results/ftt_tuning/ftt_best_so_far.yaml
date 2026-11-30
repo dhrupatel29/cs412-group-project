@@ -1,0 +1,10 @@
+n_blocks: 2
+d_block: 192
+attention_dropout: 0.24132886184293978
+ffn_dropout: 0.16957083194435665
+lr: 0.00017463050589581328
+weight_decay: 1.8596732323761846e-05
+max_epochs: 100
+patience: 16
+device: cpu
+num_threads: 4
