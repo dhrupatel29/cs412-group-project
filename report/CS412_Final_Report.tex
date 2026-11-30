@@ -1,0 +1,277 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{times}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+
+\title{Testing FT-Transformer Under Temporal Shift\\Final Project Report}
+\author{Dhru Patel, Vaibhav Bharati, Pranay Karakoti}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+Banks use marketing campaigns to find customers likely to subscribe to a term deposit. Models rank customers using customer details, previous campaign outcomes, contact information, and economic indicators. Performance may fall when campaign conditions change or inputs are missing. We study both issues using the Bank Marketing dataset.
+
+We compare Logistic Regression, XGBoost, a multilayer perceptron (MLP), and FT-Transformer under temporal shift and missing test inputs. FT-Transformer treats features as tokens and uses attention to learn their interactions. The other models provide linear, boosted-tree, and neural baselines.
+
+\section{Previous work}
+Chen and Guestrin introduced XGBoost for learning nonlinear rules and feature interactions. Gorishniy et al.\ introduced FT-Transformer and compared neural models using a shared tabular setup. We use their official \texttt{rtdl\_revisiting\_models} package, version 0.0.2, through our project adapter. Grinsztajn et al.\ show why tree methods remain useful tabular baselines. Our study adds temporal-shift, missing-input, calibration, and runtime evaluations on Bank Marketing.
+
+\section{Problem Description}
+\subsection{Prediction task and temporal setting}
+We predict $y$ in \texttt{bank-additional-full.csv}, encoding yes as 1 and no as 0. The file has 41,188 contacts from May 2008 through November 2010, with 4,640 positives, about 11.3\%. Removing duration leaves nine numerical and ten categorical inputs, including customer details, campaign contacts, previous outcomes, contact context, and economic indicators.
+
+Both splits use 28,831 training, 6,178 validation, and 6,179 test rows. The random split is target-stratified with seed 42. The chronological split keeps row order: first 70\% for training, next 15\% for validation, and last 15\% for testing. This approximates predicting a future campaign from earlier contacts.
+
+\begin{table}[H]
+\centering
+\caption{Partition sizes and subscription rates. Chronological partitions keep the source row order.}
+\begin{tabular}{llrrr}
+\toprule
+Split & Partition & Rows & Yes & Yes rate \\
+\midrule
+Random & Train & 28,831 & 3,248 & 11.27\% \\
+ & Validation & 6,178 & 696 & 11.27\% \\
+ & Test & 6,179 & 696 & 11.26\% \\
+\midrule
+Chronological & Train & 28,831 & 1,606 & 5.57\% \\
+ & Validation & 6,178 & 658 & 10.65\% \\
+ & Test & 6,179 & 2,376 & 38.45\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Future prevalence is about 6.9 times training prevalence and 3.6 times validation prevalence. AP can rise with this base rate even if ranking worsens. Figure~\ref{fig:shift} shows changing economic conditions and subscriptions using row order because full timestamps are unavailable.
+
+\begin{figure}[H]
+\centering
+% Export the temporal-shift figure from the team's PDF as a PNG/PDF into figures/ and uncomment:
+% \includegraphics[width=\linewidth]{figures/fig1_temporal_shift.pdf}
+\fbox{\parbox{0.9\linewidth}{\centering Placeholder: insert Figure 1 (temporal shift) here.}}
+\caption{Temporal shift across the records. Dashed lines mark partition boundaries. The lower panel is a centered descriptive moving average, not an input feature or online estimate.}
+\label{fig:shift}
+\end{figure}
+
+\section{Methods and main results}
+We remove call duration and evaluate four models on fixed random and chronological 70/15/15 partitions. Five seeds and four mask levels produce 160 evaluations from 40 fits. Training is clean. Testing hides 0\%, 10\%, 20\%, or 30\% of raw cells. Metrics include AP, AUROC, F1, Brier, calibration, and runtime.
+
+FT-Transformer leads clean random AP at 0.485 versus MLP's 0.481. MLP leads future AP at 0.511 versus 0.456 and stays ahead under every mask. Future prevalence rises from 5.6\% in training to 38.5\%, and all models underpredict. Tuning overlap and FT-Transformer configuration uncertainty limit the conclusions.
+
+\section{Methodology}
+\subsection{Theory: metrics and analytical reasoning}
+AP is our primary metric because positive cases are uncommon in training. We use scikit-learn's average precision, which weights precision by the increase in recall at each score threshold:
+\[
+\mathrm{AP} = \sum_n (R_n - R_{n-1})\,P_n.
+\]
+A constant score has AP equal to the positive rate. AP divided by that rate gives a descriptive lift, though different test populations remain imperfectly comparable. AUROC measures positive-negative ordering, giving ties half credit, with a no-skill reference of 0.5. Similar AUROC does not imply identical customer rankings.
+
+We maximize F1 on clean validation predictions and freeze that threshold for every test mask. $\mathrm{F1} = 2PR/(P+R)$. Always predicting yes gives precision equal to the positive rate and recall equal to 1, so $\mathrm{F1} = 2p/(1+p)$. The future rate $2376/6179$ gives F1 0.5555. Test labels never select the model threshold.
+
+Brier score is the average of (predicted probability $-$ actual label) squared. Lower Brier means smaller probability errors. For a constant $q$, the score equals $p(1-p) + (q-p)^2$, where $p$ is the positive rate. The last term cannot be negative, so $q = p$ is the best constant. Choosing it from future labels gives an oracle reference, not a deployable baseline. ECE uses ten equal-width bins and weights the gap between mean prediction and observed frequency by bin size.
+
+\subsection{Training-only preprocessing and drift}
+We impute numerical gaps with training medians and standardize using training means and scales. Logistic Regression, XGBoost, and MLP use one-hot encoding with \texttt{handle\_unknown='ignore'}. Artificial gaps become \texttt{\_\_missing\_\_}, giving all-zero blocks because that category is absent from clean training. Unseen categories also give zeros, while observed unknown values keep their learned categories. FT-Transformer uses training-only vocabularies with fixed zero embeddings for missing or unseen values.
+
+We retain the \texttt{pdays} sentinel 999 for no previous contact, so its mean is not ordinary elapsed time. Numerical drift uses the two-sample Kolmogorov--Smirnov (KS) statistic. Categorical drift uses total variation distance (TVD), half the sum of absolute category-proportion differences. Mean \texttt{euribor3m} changes from 4.685 to 0.948, with KS 1.000. Employment indicators have KS about 0.960. Previous-outcome TVD is 0.396: nonexistent falls from 96.5\% to 56.9\%, while success rises from 0.17\% to 19.0\%. Cellular contacts rise from 52.2\% to 87.4\%. September is unseen in chronological training. These marginal shifts do not establish a causal explanation.
+
+\subsection{Application: models used}
+\textbf{Logistic Regression.} A sigmoid converts weighted preprocessed features into a subscription probability. This linear baseline needs interactions represented in its inputs. We use lbfgs, L2 regularization, up to 2,000 iterations, and $C = 0.002085$, without weighting or resampling. Identical five-seed scores reflect deterministic fitting, not certainty about generalization.
+
+\textbf{XGBoost.} We use 746 trees, depth three, learning rate 0.05497, row subsampling 0.6609, column subsampling 0.8785, L2 regularization 0.7804, and minimum child weight two. Histogram construction uses four threads. Tree count is fixed without early stopping. Imputed, one-hot inputs do not test native raw-missing-value handling.
+
+\textbf{Multilayer perceptron.} MLP uses linear transformations, ReLU, dropout, and a final logit/sigmoid. It has one 256-unit hidden layer and dropout 0.03191. AdamW uses learning rate 0.001669 and weight decay $7.85\times10^{-5}$. Unweighted binary cross-entropy training uses batches of 256 and one thread. It restores the best validation-AP weights after at most 100 epochs or ten without improvement.
+
+\textbf{FT-Transformer.} Numerical and categorical embeddings enter self-attention and feed-forward blocks, producing a [CLS] representation and binary logit. Components include eight heads, PreNorm, and ReGLU. Training uses AdamW, unweighted binary cross-entropy, batch size 256, CPU, four threads, and deterministic operations. Best validation-AP weights are restored after at most 100 epochs with patience 16.
+
+The later frozen tuning winner has two blocks, token width 192, attention dropout 0.2413, feed-forward dropout 0.1696, learning rate 0.00017463, and weight decay $1.8597\times10^{-5}$. Its connection to saved test predictions remains unverified, as explained in the verification section below.
+
+\section{Experimental protocol}
+Each model has 20 chronological random-search trials with seed 42, selecting the highest validation AP. Configurations are reused across splits and refitted on their training rows. Neural epoch selection, early stopping, and F1 thresholds use each split's clean validation data.
+
+Logistic Regression searches $C$ log-uniformly over 0.001--100. XGBoost ranges are 100--1,000 trees, depth 2--8, learning rate 0.01--0.3, row/column sampling 0.6--1.0, L2 regularization 0.1--10, and minimum child weight 1--10. Positive continuous parameters are log-uniform where specified.
+
+MLP ranges are one to four layers, widths 64/128/256/512, dropout 0--0.5, learning rate $10^{-4}$--$3\times10^{-3}$, and weight decay $10^{-6}$--$10^{-3}$. FT-Transformer ranges are one to four blocks, widths 96/128/192/256, attention dropout 0.1--0.4, feed-forward dropout 0--0.3, learning rate $3\times10^{-5}$--$3\times10^{-4}$, and weight decay $10^{-6}$--$10^{-4}$.
+
+\begin{table}[H]
+\centering
+\caption{Recorded chronological tuning winners. Validation prevalence is 0.1065. The FT-Transformer row is not a verified configuration link to the saved test scores.}
+\begin{tabular}{lrrr}
+\toprule
+Model & Trials & Best trial & Best validation AP \\
+\midrule
+LogReg & 20 & 18 & 0.2192 \\
+XGBoost & 20 & 17 & 0.1634 \\
+MLP & 20 & 5 & 0.2387 \\
+FT-Transformer & 20 & 13 & 0.2426 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Seeds and masking.} Partition seed 42 fixes rows, model seeds 0--4 vary fitting, and mask seed 2026 fixes missingness. Shared masks hide raw cells when uniform draws fall below the rate. Nested masks retain hidden cells at 10\%, 20\%, and 30\%. Rates are approximate. Targets, training, and validation remain unmasked. No augmentation, mask-specific retraining, or threshold refitting is used.
+
+\textbf{Selection overlap.} Random testing overlaps chronological tuning by 908 validation records and 4,335 training records out of 6,179. Final random fits use only random training rows, but selection overlap makes their scores exploratory. Future testing remains held out. Repeated validation choices can overfit, and nested cross-validation was not used.
+
+\section{Results and experimental observations}
+\subsection{Clean random and future performance}
+\begin{table}[H]
+\centering
+\caption{Clean-input performance, mean (SD) over five model seeds. SD means sample standard deviation. Higher AP, AUROC, and F1 are better. Lower Brier is better. F1 uses validation-selected thresholds. The FT-Transformer configuration qualification still applies.}
+\begin{tabular}{llllll}
+\toprule
+Test population & Model & AP & AUROC & F1 & Brier \\
+\midrule
+Random & LogReg & 0.461 (0.000) & 0.798 (0.000) & 0.502 (0.000) & 0.078 (0.000) \\
+Random & XGBoost & 0.470 (0.002) & 0.806 (0.001) & 0.526 (0.003) & 0.076 (0.000) \\
+Random & MLP & 0.481 (0.002) & 0.805 (0.001) & 0.527 (0.004) & 0.076 (0.000) \\
+Random & FT-Transformer & 0.485 (0.003) & 0.807 (0.002) & 0.524 (0.002) & 0.075 (0.000) \\
+\midrule
+Future & LogReg & 0.396 (0.000) & 0.492 (0.000) & 0.209 (0.000) & 0.291 (0.000) \\
+Future & XGBoost & 0.416 (0.015) & 0.532 (0.017) & 0.452 (0.058) & 0.284 (0.006) \\
+Future & MLP & 0.511 (0.008) & 0.608 (0.019) & 0.473 (0.037) & 0.266 (0.013) \\
+Future & FT-Transformer & 0.456 (0.014) & 0.609 (0.019) & 0.523 (0.037) & 0.288 (0.015) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Random AP is 0.485 for FT-Transformer, 0.481 for MLP, 0.470 for XGBoost, and 0.461 for Logistic Regression. The unrounded FT-Transformer--MLP gap is 0.0039. AUROC is 0.798--0.807. MLP leads F1 at 0.527 versus XGBoost's 0.526. FT-Transformer has the lowest Brier, 0.075. Small differences and tuning overlap limit the conclusion.
+
+MLP leads future AP at 0.511 versus 0.456 for FT-Transformer, 0.416 for XGBoost, and 0.396 for Logistic Regression. Its lead over FT-Transformer is 0.0553, about 12.1\%.
+
+Future AP lift is 1.33 for MLP versus 1.19 for FT-Transformer, relative to prevalence 0.3845. Logistic Regression and XGBoost reach 1.03 and 1.08. Random lifts for Logistic Regression, XGBoost, MLP, and FT-Transformer are 4.09, 4.17, 4.27, and 4.30. MLP's own lift drops from 4.27 to 1.33 despite higher raw AP, so raw scores do not show improved generalization across populations.
+
+Future AUROC is 0.492 for Logistic Regression, 0.532 for XGBoost, 0.608 for MLP, and 0.609 for FT-Transformer. FT-Transformer leads future F1 at 0.523, versus MLP's 0.473 and XGBoost's 0.452. Validation-selected thresholds average 0.120 for FT-Transformer and 0.217 for MLP, on different score scales. All remain below always-yes F1, 0.5555. That policy contacts everyone, but it shows the limits of transferred thresholds.
+
+\subsection{Sensitivity to missing test inputs}
+\begin{figure}[H]
+\centering
+% Export the AP-under-masking figure from the team's PDF and uncomment:
+% \includegraphics[width=\linewidth]{figures/fig2_ap_masking.pdf}
+\fbox{\parbox{0.9\linewidth}{\centering Placeholder: insert Figure 2 (AP under masking) here.}}
+\caption{AP under shared, nested masks. Error bars show sample standard deviation across model seeds. Dotted lines mark test prevalence. Panels use different vertical ranges.}
+\label{fig:mask}
+\end{figure}
+
+From clean inputs to 30\% masking, random AP falls from 0.461 to 0.384 for Logistic Regression, 0.470 to 0.382 for XGBoost, 0.481 to 0.383 for MLP, and 0.485 to 0.380 for FT-Transformer. Its initial lead disappears.
+
+FT-Transformer loses 21.6\% of random AP, with SD rising from 0.003 to 0.017. Losses are 20.4\% for MLP, 18.7\% for XGBoost, and 16.6\% for Logistic Regression. Attention does not automatically improve robustness. One mask draw does not measure missingness-pattern uncertainty.
+
+MLP leads future AP at every mask level: 0.511, 0.488, 0.469, and 0.453, compared with FT-Transformer's 0.456, 0.443, 0.440, and 0.435. FT-Transformer loses less relative AP, about 4.4\% versus 11.3\%, but MLP keeps the higher absolute AP. The gap narrows from about 0.055 to 0.018 and does not reverse.
+
+At 30\% masking, Logistic Regression's future AP rises from 0.396 to 0.407. However, AUROC stays near 0.5, F1 falls from 0.209 to 0.160, and Brier worsens from 0.291 to 0.308. Imputation may change rankings favorably for AP. A feature-specific ablation is needed.
+
+At 30\% masking, FT-Transformer exceeds MLP in AUROC, 0.569 versus 0.539, and F1, 0.426 versus 0.407. MLP retains lower Brier, 0.279 versus 0.307. Absolute performance and relative decline describe different aspects of robustness.
+
+\subsection{Probability calibration under temporal shift}
+\begin{table}[H]
+\centering
+\caption{Clean-input calibration, shown as mean (SD) over seeds. Ratios divide mean prediction by observed prevalence: 0.1126 for random and 0.3845 for future test. ECE uses ten equal-width bins.}
+\begin{tabular}{llrrr}
+\toprule
+Test population & Model & Mean prediction & Predicted/observed & ECE \\
+\midrule
+Random & LogReg & 0.112 (0.000) & 1.00 & 0.014 (0.000) \\
+Random & XGBoost & 0.112 (0.000) & 1.00 & 0.011 (0.001) \\
+Random & MLP & 0.117 (0.015) & 1.04 & 0.018 (0.007) \\
+Random & FT-Transformer & 0.103 (0.005) & 0.91 & 0.012 (0.004) \\
+\midrule
+Future & LogReg & 0.158 (0.000) & 0.41 & 0.227 (0.000) \\
+Future & XGBoost & 0.185 (0.016) & 0.48 & 0.205 (0.014) \\
+Future & MLP & 0.195 (0.036) & 0.51 & 0.198 (0.029) \\
+Future & FT-Transformer & 0.186 (0.028) & 0.48 & 0.235 (0.032) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+% Export the reliability-curve figure from the team's PDF and uncomment:
+% \includegraphics[width=\linewidth]{figures/fig3_reliability.pdf}
+\fbox{\parbox{0.9\linewidth}{\centering Placeholder: insert Figure 3 (reliability curves) here.}}
+\caption{Reliability curves pooled across five seeds. Empty bins are omitted. Points above the diagonal indicate underprediction. Repeated customers across seeds do not provide independent-sample confidence bands.}
+\label{fig:rel}
+\end{figure}
+
+Future prevalence is 0.385, while mean predictions range from 0.158 to 0.195. Predicted/observed ratios are 0.41, 0.48, 0.51, and 0.48. These are probability ratios, not recall. Random ratios are near one except FT-Transformer at 0.91. Random ECE is 0.011--0.018, versus 0.198--0.235 on future data. A mean ratio near one does not guarantee calibration in every bin.
+
+MLP has the best future model Brier at 0.266. A future-rate constant gives 0.2367, while a training-rate constant gives 0.3448. The first is an oracle using future labels. Models beat the stale training prior but still underpredict subscriptions. We do not recalibrate with future labels or isolate pure label shift because feature changes occur too. ECE and Brier are per-seed summaries. Pooled curves are descriptive.
+
+\subsection{Runtime and implementation cost}
+\begin{table}[H]
+\centering
+\caption{Recorded clean-input timings, shown as mean (SD) over five fits. Inference includes preprocessing and probability prediction. Masks reuse fits. Final-run hardware and warm-up details were not recorded in a matching manifest.}
+\begin{tabular}{llrr}
+\toprule
+Test population & Model & Fit time (seconds) & Inference (ms/row) \\
+\midrule
+Random & LogReg & 0.065 (0.015) & 0.00104 (0.00001) \\
+Random & XGBoost & 0.494 (0.035) & 0.00187 (0.00009) \\
+Random & MLP & 1.329 (0.531) & 0.00130 (0.00002) \\
+Random & FT-Transformer & 248.507 (16.123) & 0.08638 (0.00436) \\
+\midrule
+Future & LogReg & 0.054 (0.001) & 0.00114 (0.00003) \\
+Future & XGBoost & 0.473 (0.007) & 0.00193 (0.00001) \\
+Future & MLP & 0.778 (0.229) & 0.00141 (0.00007) \\
+Future & FT-Transformer & 163.511 (16.972) & 0.08998 (0.00421) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Random fit times range from 0.065 seconds for Logistic Regression to 248.507 for FT-Transformer. Chronological FT-Transformer fitting takes 163.511 seconds. Fit time includes preprocessing, fitting, and implemented early stopping. Random inference takes 0.08638 ms/row for FT-Transformer, versus 0.00187 for XGBoost and 0.00130 for MLP, about 46 and 66 times as much. These batch-amortized timings are not request-level latency benchmarks.
+
+Both neural models run on CPU. MLP uses one thread, while FT-Transformer and XGBoost request four. A tuning hardware manifest does not confirm final-evaluation hardware, so timings are descriptive, not hardware-normalized. A macOS conflict led us to move the XGBoost import inside its estimator class and use one MLP thread.
+
+\section{Verification and limits of the results}
+Repository snapshot \texttt{342308a} was committed November 22, 2026. Its 160 prediction files reproduce AP, AUROC, F1, and Brier in \texttt{results/metrics.csv} within $10^{-7}$, without duplicate evaluation keys. Small Brier differences reflect saved numerical precision.
+
+Results were committed November 16. Frozen \texttt{configs/ftt.yaml} and \texttt{ft\_transformer.yaml} first appear November 17. The earlier runner uses a local configuration if present. Otherwise defaults are three blocks, width 192, attention dropout 0.2, feed-forward dropout 0.1, learning rate 0.0001, and weight decay 0.00001. An uncommitted configuration may have been used. Without a run manifest or configuration hash, dates cannot identify it. A logged rerun or original run record is needed.
+
+One dataset, one time boundary, and fixed masks limit generalization. Equal trials do not mean equal compute. Different populations and representations prevent isolating time or attention as causes. Contacts may repeat clients without a customer-group split. Real missingness may affect whole fields or customer groups. Profit, contact cost, fairness, privacy, recalibration, and retraining are not evaluated, so deployment is not established.
+
+\section{Conclusions and future work}
+\subsection{Main contributions and conclusions}
+We compared four pipelines using shared partitions, training-only preprocessing, nested masks, and five seeds. We examined ranking, thresholds, calibration, and compute, while identifying tuning overlap and configuration uncertainty. FT-Transformer leads AP slightly on clean random data, but MLP leads future AP at every mask level. FT-Transformer retains more relative AP under masking, while MLP keeps higher absolute AP. MLP is the strongest saved pipeline for our future-AP goal, with low recorded compute.
+
+\subsection{Lessons learned}
+Evaluation design changes the conclusion. Random results slightly favor FT-Transformer, while future AP favors MLP. We learned to test models in the setting where they will be used. Ranking and probabilities need separate checks. All models underpredict future subscriptions. We learned to check base rates, calibration, and decision thresholds alongside AP. Reproducibility includes the effective configuration. Predictions verify scores, but not unrecorded settings. We learned to save configuration hashes, hardware/software details, seeds, and predictions together. Seeds measure fitting variation, not variation across future campaigns.
+
+\subsection{Potential future work}
+\begin{enumerate}
+\item Verify the FT-Transformer configuration and rerun with a complete manifest.
+\item Tune each split independently and test rolling future windows.
+\item Repeat masks and test feature-specific, grouped, and realistic missingness.
+\item Test recalibration, threshold updates, class weighting, label-shift correction, and retraining without using held-out future labels for selection.
+\item Report precision and recall at fixed contact budgets, then study profit, contact costs, and subgroup fairness.
+\end{enumerate}
+
+\subsection{Team contributions}
+Dhru Patel built the repository, data pipeline, runner, task split, and team guide. He implemented and tuned Logistic Regression and XGBoost with 20 trials each, reproduced the pilot, matched Logistic Regression exactly, and got XGBoost close. He saved calibration predictions, added configuration loading, ran five-seed evaluations for all models, fixed the XGBoost/PyTorch Mac crash, and created the demo script and video. The video is not in git.
+
+Pranay Karakoti built FT-Transformer with training-only preprocessing and validation-AP early stopping. He wrote tuning/runtime summaries, made tuning resumable, checked baseline runtimes, and removed handoff notes before submission. He committed frozen settings from 20 validation-only trials after the final runs, leaving their prediction link unverified.
+
+Vaibhav Bharati implemented and tuned MLP with shared preprocessing, AdamW, validation-AP early stopping, and 20 time-ordered validation trials. He analyzed prevalence, KS drift, and category changes, created temporal-shift figures, and wrote metric summaries and the AP-mask plot. He added calibration analysis and updated tables and plots with five-seed results.
+
+
+
+\begin{thebibliography}{99}
+\bibitem{chen2016} Tianqi Chen and Carlos Guestrin. 2016. XGBoost: A Scalable Tree Boosting System. In \emph{Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining}, 785--794. \url{doi:10.1145/2939672.2939785}
+
+\bibitem{rtdl} Yury Gorishniy, Ivan Rubachev, Valentin Khrulkov, and Artem Babenko. Official Python package for Revisiting Deep Learning Models for Tabular Data. \texttt{rtdl\_revisiting\_models}, version 0.0.2. \url{https://github.com/yandex-research/rtdl-revisiting-models/blob/main/package/README.md}. Accessed November 29, 2026. % TODO: confirm URL and access date
+
+\bibitem{gorishniy2021} Yury Gorishniy, Ivan Rubachev, Valentin Khrulkov, and Artem Babenko. 2021. Revisiting Deep Learning Models for Tabular Data. \emph{Advances in Neural Information Processing Systems} 34, 18932--18943. \url{https://proceedings.neurips.cc/paper/2021/hash/9d86d83f925f2149e9edb0ac3b49229c-Abstract.html}
+
+\bibitem{grinsztajn2022} Leo Grinsztajn, Edouard Oyallon, and Gael Varoquaux. 2022. Why do tree-based models still outperform deep learning on typical tabular data? \emph{Advances in Neural Information Processing Systems} 35, Datasets and Benchmarks Track. \url{https://proceedings.neurips.cc/paper_files/paper/2022/hash/0378c7692da36807bdec87ab043cdadc-Abstract-Datasets_and_Benchmarks.html}
+
+\bibitem{moro2014} Sergio Moro, Paulo Rita, and Paulo Cortez. 2014. Bank Marketing. \url{doi:10.24432/C5K306}
+
+\bibitem{repo} Dhru Patel, Pranay Karakoti, and Vaibhav Bharati. 2026. Testing FT-Transformer Under Temporal Shift: Project Repository. \url{https://github.com/dhrupatel29/cs412-group-project}. Snapshot 342308ac30f82f5afc47f36c19bdfe8976957bdc, accessed November 26, 2026.
+
+\bibitem{sklearn} scikit-learn developers. \texttt{average\_precision\_score}. scikit-learn documentation. \url{https://scikit-learn.org/stable/modules/generated/sklearn.metrics.average_precision_score.html}. Accessed November 29, 2026. % TODO: confirm URL and access date
+\end{thebibliography}
+
+\end{document}
